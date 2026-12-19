@@ -1,7 +1,7 @@
 # ── BUG: required variable has no default and is not supplied ─────────────
 # Error: No value for required variable
 #
-# FIX option A: add a default to the variable in variables.tf
+# FIX option A: add a default to the owner_team variable below
 # FIX option B: pass it at plan time: tofu plan -var="owner_team=platform"
 
 variable "project_name" {
@@ -23,6 +23,6 @@ resource "local_file" "config" {
 
   content = jsonencode({
     project = var.project_name
-    owner   = var.owner_team  # references the required variable
+    owner   = var.owner_team # references the required variable
   })
 }

@@ -1,0 +1,6 @@
+[Build]
+ImageTag=localhost/course-opentofu-check:latest
+File=Containerfile
+# @REPO_ROOT@ is replaced with the absolute repo path by scripts/install.sh
+SetWorkingDirectory=@REPO_ROOT@
+Label=io.course-opentofu.project=course-opentofu

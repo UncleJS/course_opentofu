@@ -1,15 +1,22 @@
-# ── BUG: backend "local" path points to an existing regular file ──────────
-# The local backend expects `path` to be a writable FILE path (not a dir),
-# but this config sets it to a path that would collide with a directory.
+# ── BUG: backend "local" path points to a directory ───────────────────────
+# The local backend expects `path` to be a FILE path where the state JSON is
+# written. Here it points at /tmp, which is a directory.
 #
-# Error: Failed to get existing workspaces: ... (or init fails)
+# `tofu init` configures the backend, then fails reading the "state file":
+#   Error: Error refreshing state
+#   Failed to read state file: ... read /tmp: is a directory
 #
-# FIX: change `path` to a proper .tfstate file path, e.g.:
+# FIX: change `path` to a proper .tfstate file path (line 29), e.g.
 #   path = "/tmp/tofu-broken-06/terraform.tfstate"
+# then re-run `tofu init -reconfigure`.
+
+language {
+  compatible_with {
+    opentofu = ">= 1.13.0"
+  }
+}
 
 terraform {
-  required_version = ">= 1.6.0"
-
   required_providers {
     local = {
       source  = "hashicorp/local"
@@ -18,7 +25,7 @@ terraform {
   }
 
   backend "local" {
-    # BUG IS HERE ↓ — /tmp is a directory, not a valid state file path
+    # BUG IS HERE ↓ — /tmp is a directory, not a state file path
     path = "/tmp"
   }
 }

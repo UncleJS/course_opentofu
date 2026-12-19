@@ -1,0 +1,15 @@
+[Unit]
+Description=OpenTofu course checks (fmt, validate, plan, test, lint)
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=course-opentofu-check.build
+ContainerName=course-opentofu-check
+Volume=course-opentofu-plugincache.volume:/cache
+Label=io.course-opentofu.project=course-opentofu
+
+[Service]
+Type=oneshot
+RemainAfterExit=no
+TimeoutStartSec=3600

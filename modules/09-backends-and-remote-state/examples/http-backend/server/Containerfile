@@ -1,0 +1,11 @@
+# Course demo: minimal OpenTofu http-backend state server.
+FROM docker.io/library/python:3.13-alpine
+
+RUN mkdir /data && chown 65534:65534 /data
+COPY server.py /app/server.py
+
+USER 65534
+ENV DATA_DIR=/data PORT=8080
+EXPOSE 8080
+VOLUME /data
+CMD ["python3", "-u", "/app/server.py"]

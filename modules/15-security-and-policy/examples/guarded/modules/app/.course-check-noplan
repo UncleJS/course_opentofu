@@ -1,0 +1,1 @@
+# Child module: needs inputs from ../../main.tf, so it is validated but not planned on its own.

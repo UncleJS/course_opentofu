@@ -1,0 +1,148 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Module 18 capstone — CI for the platform config fleet.
+#
+# GitHub only runs workflows from the REPOSITORY ROOT's .github/workflows/.
+# This file assumes the capstone solution IS the root of your own repository
+# (copy solution/ to a new repo); here, inside the course, it never runs.
+#
+#   static  fmt, validate, conftest verify (policy unit tests), shellcheck
+#   test    tofu test (mocked unit tests + real integration run)
+#   plan    one job per environment: plan + conftest on the plan JSON
+#
+# Repository secret STATE_PASSPHRASE: the state/plan encryption passphrase.
+# Pull requests from forks get no secrets. static and test never read real
+# state (init -backend=false, the tests carry their own passphrase), so they
+# fall back to a clearly fake placeholder; plan is skipped for fork PRs.
+# The local backend means every runner starts with empty state, so plans
+# show "create everything"; the remote-backend stretch goal fixes that.
+name: capstone-ci
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: capstone-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  TOFU_VERSION: "1.13.12"
+  CONFTEST_VERSION: "0.71.1"
+  CONFTEST_SHA256: "c3f6b2a753bd56e377a1e51a95ae3e057f926f2e9139f7d5b5dfbbaf810f7985"
+  TF_INPUT: "false"
+  TF_IN_AUTOMATION: "true"
+  TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.tofu-plugin-cache
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  static:
+    name: Format, validate, policy tests
+    runs-on: ubuntu-latest
+    env:
+      TF_VAR_state_passphrase: ${{ secrets.STATE_PASSPHRASE || 'fork-pr-placeholder-NOT-A-SECRET' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: opentofu/setup-opentofu@v2
+        with:
+          tofu_version: ${{ env.TOFU_VERSION }}
+          tofu_wrapper: false
+
+      - name: Install conftest (pinned, checksum verified)
+        run: |
+          curl -fsSL -o conftest.tgz \
+            "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz"
+          echo "${CONFTEST_SHA256}  conftest.tgz" | sha256sum -c -
+          tar -xzf conftest.tgz conftest
+          sudo install -m 0755 conftest /usr/local/bin/conftest
+          rm -f conftest conftest.tgz
+
+      - name: Create plugin cache directory
+        run: mkdir -p "$TF_PLUGIN_CACHE_DIR"
+
+      - name: tofu fmt
+        run: tofu fmt -check -recursive -diff
+
+      - name: tofu init (no backend)
+        # Early evaluation: the environment and passphrase are needed even here.
+        run: tofu init -backend=false -input=false -no-color -var-file=env/dev.tfvars
+
+      - name: tofu validate
+        run: tofu validate -no-color
+
+      - name: conftest verify (policy unit tests)
+        run: conftest verify --no-color --policy policy
+
+      - name: shellcheck
+        run: shellcheck scripts/*.sh
+
+  test:
+    name: tofu test
+    needs: [static]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: opentofu/setup-opentofu@v2
+        with:
+          tofu_version: ${{ env.TOFU_VERSION }}
+          tofu_wrapper: false
+
+      - name: Create plugin cache directory
+        run: mkdir -p "$TF_PLUGIN_CACHE_DIR"
+
+      # The test files carry their own fake passphrase. init and test still
+      # need the early-evaluated variable "environment" on the command line
+      # (it selects the state file), so both get the dev values.
+      - name: tofu init
+        env:
+          TF_VAR_state_passphrase: ${{ secrets.STATE_PASSPHRASE || 'fork-pr-placeholder-NOT-A-SECRET' }}
+        run: tofu init -backend=false -input=false -no-color -var-file=env/dev.tfvars
+
+      - name: tofu test
+        run: tofu test -no-color -var-file=env/dev.tfvars
+
+  plan:
+    name: Plan + policy (${{ matrix.environment }})
+    needs: [test]
+    # Needs the real passphrase, which fork pull requests do not get.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: [dev, staging, prod]
+    env:
+      TF_VAR_state_passphrase: ${{ secrets.STATE_PASSPHRASE }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: opentofu/setup-opentofu@v2
+        with:
+          tofu_version: ${{ env.TOFU_VERSION }}
+          tofu_wrapper: false
+
+      - name: Install conftest (pinned, checksum verified)
+        run: |
+          curl -fsSL -o conftest.tgz \
+            "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz"
+          echo "${CONFTEST_SHA256}  conftest.tgz" | sha256sum -c -
+          tar -xzf conftest.tgz conftest
+          sudo install -m 0755 conftest /usr/local/bin/conftest
+          rm -f conftest conftest.tgz
+
+      - name: Create plugin cache directory
+        run: mkdir -p "$TF_PLUGIN_CACHE_DIR"
+
+      - name: Plan and check policy
+        run: scripts/policy-check.sh "${{ matrix.environment }}"

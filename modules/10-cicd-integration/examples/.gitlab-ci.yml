@@ -1,0 +1,159 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Module 10 — reference GitLab CI pipeline for OpenTofu.
+# GitLab reads .gitlab-ci.yml from the REPOSITORY ROOT only: copy this file
+# there and adjust TF_DIR.
+#
+#   merge request      -> validate + plan (MR widget shows create/update/delete counts)
+#   default branch     -> validate + plan + MANUAL apply of that saved plan
+#   schedule / web run -> drift detection only
+#
+# A remote backend is required (CI jobs are thrown away). GitLab-managed state
+# uses the http backend: declare `backend "http" {}` and set TF_HTTP_* below.
+#
+# Prefer zero maintenance? GitLab's OpenTofu CI/CD component wraps all of this:
+#   include:
+#     - component: $CI_SERVER_FQDN/components/opentofu/validate-plan-apply@<VERSION>
+# see https://gitlab.com/components/opentofu
+
+variables:
+  TOFU_VERSION: "1.13.12"
+  TF_DIR: "modules/10-cicd-integration/examples"
+  TF_INPUT: "false"
+  TF_IN_AUTOMATION: "true"
+  TF_PLUGIN_CACHE_DIR: "${CI_PROJECT_DIR}/.tofu-plugin-cache"
+  # GitLab-managed state over the http backend (state name "production"):
+  TF_STATE_NAME: "production"
+  TF_HTTP_ADDRESS: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/terraform/state/${TF_STATE_NAME}"
+  TF_HTTP_LOCK_ADDRESS: "${TF_HTTP_ADDRESS}/lock"
+  TF_HTTP_UNLOCK_ADDRESS: "${TF_HTTP_ADDRESS}/lock"
+  TF_HTTP_LOCK_METHOD: "POST"
+  TF_HTTP_UNLOCK_METHOD: "DELETE"
+  TF_HTTP_USERNAME: "gitlab-ci-token"
+  # TF_HTTP_PASSWORD is set in before_script from the per-job CI_JOB_TOKEN.
+
+stages:
+  - validate
+  - plan
+  - apply
+  - drift
+
+default:
+  # The official image is Alpine-based and its ENTRYPOINT is `tofu`; GitLab
+  # needs a shell, so reset the entrypoint. (Since OpenTofu 1.10 this image is
+  # not meant as a base for your own images; as a CI job image it is fine.)
+  image:
+    name: ghcr.io/opentofu/opentofu:${TOFU_VERSION}
+    entrypoint: [""]
+  cache:
+    key:
+      files:
+        # literal path: keep in sync with TF_DIR
+        - modules/10-cicd-integration/examples/.terraform.lock.hcl
+    paths:
+      - .tofu-plugin-cache/
+  before_script:
+    - export TF_HTTP_PASSWORD="${CI_JOB_TOKEN}"
+    - mkdir -p "${TF_PLUGIN_CACHE_DIR}"
+    - cd "${TF_DIR}"
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_PIPELINE_SOURCE == "web"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+# One pipeline at a time may hold the production state.
+.state_lock: &state_lock
+  resource_group: opentofu-production
+
+validate:
+  stage: validate
+  script:
+    - tofu fmt -check -recursive -diff
+    - tofu init -backend=false -input=false -no-color
+    - tofu validate -no-color
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"
+
+plan:
+  stage: plan
+  <<: *state_lock
+  # --- OIDC: short-lived cloud credentials instead of stored keys -----------
+  # id_tokens:
+  #   AWS_OIDC_TOKEN:
+  #     aud: sts.amazonaws.com
+  # then e.g.: echo "$AWS_OIDC_TOKEN" > /tmp/web-identity-token and set
+  # AWS_ROLE_ARN + AWS_WEB_IDENTITY_TOKEN_FILE=/tmp/web-identity-token
+  # ---------------------------------------------------------------------------
+  script:
+    - apk add --no-cache jq >/dev/null # jq is not in the image
+    - tofu init -input=false -no-color
+    - |
+      set +e
+      tofu plan -input=false -no-color -lock-timeout=120s -detailed-exitcode -out=tfplan
+      rc=$?
+      set -e
+      echo "plan exit code: ${rc} (0 = no changes, 1 = error, 2 = changes)"
+      if [ "$rc" -eq 1 ]; then exit 1; fi
+    - tofu show -no-color tfplan > plan.txt
+    # The MR widget wants a summary, NOT the raw plan:
+    #   {"create": N, "update": N, "delete": N}
+    # (a replace counts once as create and once as delete)
+    - |
+      set -o pipefail
+      tofu show -json tfplan | jq -r '([.resource_changes[]?.change.actions?] | flatten)
+        | {"create": (map(select(. == "create")) | length),
+           "update": (map(select(. == "update")) | length),
+           "delete": (map(select(. == "delete")) | length)}' > plan-summary.json
+      cat plan-summary.json
+  artifacts:
+    name: "tfplan-${CI_COMMIT_SHORT_SHA}"
+    # The saved plan holds all values (sensitive ones too) in clear text unless
+    # plan encryption is configured: keep it short-lived.
+    expire_in: 1 day
+    paths:
+      - ${TF_DIR}/tfplan
+      - ${TF_DIR}/plan.txt
+    reports:
+      terraform: ${TF_DIR}/plan-summary.json
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"
+
+apply:
+  stage: apply
+  <<: *state_lock
+  needs: [plan] # also downloads the plan job's artifacts (the saved plan)
+  environment:
+    name: production
+  script:
+    - tofu init -input=false -no-color
+    # Applies exactly the reviewed plan; refuses with "Saved plan is stale"
+    # if the state changed after the plan job ran.
+    - tofu apply -input=false -no-color -lock-timeout=120s tfplan
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"
+      when: manual # a human clicks "Run"; protect the environment to limit who can
+  allow_failure: false
+
+drift:
+  stage: drift
+  <<: *state_lock
+  script:
+    - tofu init -input=false -no-color
+    - |
+      set +e
+      tofu plan -input=false -no-color -concise -lock-timeout=120s -refresh-only -detailed-exitcode
+      rc=$?
+      set -e
+      case "$rc" in
+        0) echo "No drift." ;;
+        2) echo "Drift detected: objects changed outside OpenTofu."; exit 1 ;;
+        *) echo "tofu plan failed"; exit 1 ;;
+      esac
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_PIPELINE_SOURCE == "web"

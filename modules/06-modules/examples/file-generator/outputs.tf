@@ -1,5 +1,5 @@
 output "file_paths" {
-  description = "Map of file key to absolute path of the created file"
+  description = "Map of file key to the path of the created file (as passed in output_dir)"
   value       = { for k, v in local_file.files : k => v.filename }
 }
 

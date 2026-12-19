@@ -22,14 +22,14 @@ variable "approved_by" {
 }
 
 variable "output_dir" {
-  description = "Base directory for generated artefacts."
+  description = "Base directory for generated artefacts (relative paths resolve from the working directory)."
   type        = string
-  default     = "/tmp/tofu-advanced-demo"
+  default     = "out"
 }
 
 # ── Dynamic block demo ─────────────────────────────────────────────────────
 variable "section_count" {
-  description = "Number of dynamic sections to include in the generated config (1–6)."
+  description = "Number of section files the dynamic block adds to the bundle (1–6)."
   type        = number
   default     = 3
 
@@ -39,15 +39,59 @@ variable "section_count" {
   }
 }
 
+variable "include_readme" {
+  description = "Add a README to the bundle (conditional single nested block)."
+  type        = bool
+  default     = true
+}
+
+# ── Lifecycle demo ─────────────────────────────────────────────────────────
+variable "config_revision" {
+  description = "Bump to force a replacement of the rendered config via replace_triggered_by."
+  type        = number
+  default     = 1
+}
+
+variable "protect_config" {
+  description = "Dynamic prevent_destroy (OpenTofu 1.12+): refuse plans that destroy the rendered config."
+  type        = bool
+  default     = false
+}
+
+variable "debug" {
+  description = "Create the debug dump file (lifecycle.enabled, OpenTofu 1.11+)."
+  type        = bool
+  default     = false
+}
+
+variable "max_bundle_bytes" {
+  description = "Postcondition limit for the size of the generated zip bundle."
+  type        = number
+  default     = 65536
+}
+
+# ── Provider for_each demo ─────────────────────────────────────────────────
+variable "peer_environments" {
+  description = "One random provider instance (and one random_pet) per entry."
+  type        = set(string)
+  default     = ["blue", "green"]
+}
+
+variable "retiring_peers" {
+  description = "Peers removed from peer_environments whose provider instance must live one more apply."
+  type        = set(string)
+  default     = []
+}
+
 # ── Complex object type demo ───────────────────────────────────────────────
 variable "services" {
   description = "Map of services to deploy. Demonstrates complex object types."
   type = map(object({
-    port        = number
-    protocol    = optional(string, "tcp")
-    enabled     = optional(bool, true)
-    replicas    = optional(number, 1)
-    tags        = optional(map(string), {})
+    port     = number
+    protocol = optional(string, "tcp")
+    enabled  = optional(bool, true)
+    replicas = optional(number, 1)
+    tags     = optional(map(string), {})
   }))
 
   default = {

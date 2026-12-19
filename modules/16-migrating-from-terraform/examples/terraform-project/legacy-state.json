@@ -1,0 +1,88 @@
+{
+  "version": 4,
+  "terraform_version": "1.5.7",
+  "serial": 4,
+  "lineage": "c4296fd9-d438-d3c9-3644-0099e4421fbc",
+  "outputs": {
+    "app_name": {
+      "value": "shop-becoming-ringtail",
+      "type": "string"
+    },
+    "bucket_name": {
+      "value": "shop-becoming-ringtail-30b7076f",
+      "type": "string"
+    },
+    "release_id": {
+      "value": "2093461834254994226",
+      "type": "string"
+    }
+  },
+  "resources": [
+    {
+      "mode": "managed",
+      "type": "null_resource",
+      "name": "release",
+      "provider": "provider[\"registry.terraform.io/hashicorp/null\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "id": "2093461834254994226",
+            "triggers": {
+              "app_name": "shop-becoming-ringtail",
+              "version": "1.0.0"
+            }
+          },
+          "sensitive_attributes": [],
+          "dependencies": [
+            "random_pet.app"
+          ]
+        }
+      ]
+    },
+    {
+      "mode": "managed",
+      "type": "random_id",
+      "name": "suffix",
+      "provider": "provider[\"registry.terraform.io/hashicorp/random\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "b64_std": "MLcHbw==",
+            "b64_url": "MLcHbw",
+            "byte_length": 4,
+            "dec": "817301359",
+            "hex": "30b7076f",
+            "id": "MLcHbw",
+            "keepers": {
+              "project": "shop"
+            },
+            "prefix": null
+          },
+          "sensitive_attributes": []
+        }
+      ]
+    },
+    {
+      "mode": "managed",
+      "type": "random_pet",
+      "name": "app",
+      "provider": "provider[\"registry.terraform.io/hashicorp/random\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "id": "shop-becoming-ringtail",
+            "keepers": null,
+            "length": 2,
+            "prefix": "shop",
+            "separator": "-"
+          },
+          "sensitive_attributes": []
+        }
+      ]
+    }
+  ],
+  "check_results": null
+}

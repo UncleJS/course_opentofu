@@ -30,15 +30,22 @@ backend.tfvars
 *.tfvars
 !*.tfvars.example
 !example.tfvars
+# Course checker inputs and env tfvars hold only fake demo values
+!.course-check.tfvars
+!modules/**/*.tfvars
 
 # ─── OpenTofu / Terraform ─────────────────────────────────────────────────────
 .terraform/
-.terraform.lock.hcl
 terraform.tfstate
 terraform.tfstate.*
 *.tfstate
 *.tfstate.backup
 *.tfplan
+tfplan
+plan.txt
+plan-summary.json
+modules/**/out/
+modules/**/output/
 crash.log
 crash.*.log
 override.tf
