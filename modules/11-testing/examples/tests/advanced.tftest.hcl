@@ -50,7 +50,7 @@ run "maximum_file_count" {
 
 # ── Test 3: custom tags are reflected in outputs ──────────────────────────
 run "custom_tags_accepted" {
-  command = plan   # plan only — we care about variable acceptance, not apply
+  command = plan # plan only — we care about variable acceptance, not apply
 
   variables {
     environment = "dev"
@@ -69,12 +69,13 @@ run "custom_tags_accepted" {
 }
 
 # ── Test 4: prod environment is accepted ──────────────────────────────────
+# file_count = 2 keeps the prod_redundancy check block happy (see main.tf).
 run "prod_environment_accepted" {
   command = plan
 
   variables {
     environment = "prod"
-    file_count  = 1
+    file_count  = 2
   }
 
   assert {

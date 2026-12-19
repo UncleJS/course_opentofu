@@ -1,34 +1,54 @@
-## Bug 06 — Bad Backend Path
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- expected-stage: init -->
+<!-- expected-error: Failed to read state file -->
 
-**Error you will see (during `tofu init`):**
-```
-│ Error: Failed to get existing workspaces
-│
-│ error listing workspaces: read /tmp: is a directory
+# Bug 06 — Bad Backend Path
+
+[![Module](https://img.shields.io/badge/module-14%20of%2018-blue?style=flat-square)](../../../14-troubleshooting.md)
+[![Fails at](https://img.shields.io/badge/fails%20at-tofu%20init-red?style=flat-square)](../../../14-troubleshooting.md#broken-config-catalogue)
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](../../../../../LICENSE)
+
+← [Back to Module 14 — Troubleshooting](../../../14-troubleshooting.md#broken-config-catalogue)
+
+**Reproduce:**
+
+```bash
+cd modules/14-troubleshooting/examples/broken/06-bad-backend
+tofu init -input=false && tofu validate && tofu plan -input=false
 ```
 
-Or on some systems:
-```
-│ Error: Error opening backend
-│ The configured backend could not be opened: stat /tmp: is a directory
+**Fails at:** `tofu init` (OpenTofu 1.13.12 output). The backend block itself is accepted, then reading the "state file" fails:
+
+```text
+Successfully configured the backend "local"! OpenTofu will automatically
+use this backend unless the backend configuration changes.
+╷
+│ Error: Error refreshing state
+│ 
+│ Failed to read state file: The state file could not be read: read /tmp: is
+│ a directory
+╵
 ```
 
-**What's wrong:** The `backend "local"` block sets `path = "/tmp"`. The local backend expects `path` to point to a **file** where the state JSON will be written — not a directory.
+**What's wrong:** `backend "local"` sets `path = "/tmp"` (line 29 of `versions.tf`). The local backend expects `path` to be a **file** that holds the state JSON, not a directory.
 
-**Fix:** Change `path` in `versions.tf` to a full file path:
+**Fix:** point `path` at a file and re-initialise:
+
 ```hcl
 backend "local" {
   path = "/tmp/tofu-broken-06/terraform.tfstate"
 }
 ```
 
-Then run `tofu init -reconfigure` to reinitialise with the corrected backend.
+```bash
+tofu init -reconfigure
+```
 
-**Lesson:** Backend errors typically surface at `tofu init` time, before any plan or apply. Always run `tofu init` after changing any `backend {}` block. The `-reconfigure` flag forces OpenTofu to re-read the backend config even if it was previously initialised.
+`-reconfigure` makes `init` ignore the backend settings it cached in `.terraform/terraform.tfstate`. Use `-migrate-state` instead when existing state must be copied from the old location to the new one.
+
+**Lesson:** backend errors surface at `tofu init`, before any plan. Re-run `init` after every change to a `backend` block. With remote backends the same stage reports access-denied, missing-bucket and lock-table problems — read the error text after "Error:" for the underlying API message.
 
 
 ---
 
-<sub>© 2026 UncleJS & Course OpenTofu contributors — licensed under [CC BY-NC-SA 4.0](../../../../../LICENSE).<br>
-You may share and adapt this material for non-commercial purposes with attribution.<br>
-SPDX-License-Identifier: CC-BY-NC-SA-4.0</sub>
+© 2026 UncleJS — Licensed under [AGPL-3.0-or-later](https://www.gnu.org/licenses/agpl-3.0.txt)

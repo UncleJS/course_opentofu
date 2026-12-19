@@ -1,0 +1,2 @@
+# Apply only the network tier.
+terraform_data.network

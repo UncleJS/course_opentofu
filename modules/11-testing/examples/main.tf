@@ -4,14 +4,25 @@
 # A deliberately simple configuration with:
 #  - Multiple input variables (each with validation blocks)
 #  - A for_each resource (tests the count assertions)
+#  - A resource postcondition and a check block
 #  - Outputs that the .tftest.hcl files assert against
 # ============================================================
 
 resource "random_id" "project" {
-  byte_length = 8
+  byte_length = 8 # 8 bytes -> 16 hex characters
   keepers = {
     project     = var.project_name
     environment = var.environment
+  }
+
+  lifecycle {
+    # Guarantee for consumers: the ID is always 16 lowercase hex characters.
+    # tests/mocks.tftest.hcl breaks this on purpose with override_resource
+    # and uses expect_failures to prove the postcondition fires.
+    postcondition {
+      condition     = can(regex("^[0-9a-f]{16}$", self.hex))
+      error_message = "random_id.project.hex must be 16 lowercase hex characters, got: ${self.hex}"
+    }
   }
 }
 
@@ -46,4 +57,13 @@ resource "local_file" "service_config" {
   }))
 
   depends_on = [local_file.env_marker]
+}
+
+# A check block never blocks plan/apply: a failing assertion is only a
+# warning. tests/basic.tftest.hcl expects it to fail with expect_failures.
+check "prod_redundancy" {
+  assert {
+    condition     = var.environment != "prod" || var.file_count >= 2
+    error_message = "prod should run at least 2 services for redundancy (file_count = ${var.file_count})."
+  }
 }

@@ -1,6 +1,10 @@
-terraform {
-  required_version = ">= 1.6.0"
+language {
+  compatible_with {
+    opentofu = ">= 1.13.0"
+  }
+}
 
+terraform {
   required_providers {
     local = {
       source  = "hashicorp/local"
@@ -8,11 +12,7 @@ terraform {
     }
     random = {
       source  = "hashicorp/random"
-      version = "~> 3.6"
-    }
-    null = {
-      source  = "hashicorp/null"
-      version = "~> 3.2"
+      version = "~> 3.7"
     }
   }
 }

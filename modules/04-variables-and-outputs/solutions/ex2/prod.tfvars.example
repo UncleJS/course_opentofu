@@ -1,0 +1,7 @@
+# Copy to prod.tfvars (ignored by git) and use: tofu plan -var-file=prod.tfvars
+app = {
+  name        = "shop-api"
+  environment = "prod"
+  replicas    = 4
+  log_level   = "warn"
+}

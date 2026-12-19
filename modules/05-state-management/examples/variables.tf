@@ -16,9 +16,9 @@ variable "environment" {
 }
 
 variable "output_dir" {
-  description = "Base directory where all generated artefacts will be written."
+  description = "Base directory (relative to the working directory) for all generated files."
   type        = string
-  default     = "/tmp/tofu-state-demo"
+  default     = "output"
 }
 
 variable "resource_count" {
@@ -30,14 +30,4 @@ variable "resource_count" {
     condition     = var.resource_count >= 1 && var.resource_count <= 10
     error_message = "resource_count must be between 1 and 10."
   }
-}
-
-variable "drift_simulation" {
-  description = <<-EOT
-    When true, a 'drifted' null_resource is included whose triggers will
-    differ from the recorded state on the second apply — demonstrating how
-    OpenTofu detects and handles configuration drift.
-  EOT
-  type        = bool
-  default     = false
 }

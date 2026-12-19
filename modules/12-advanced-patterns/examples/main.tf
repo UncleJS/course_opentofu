@@ -1,13 +1,14 @@
 # ============================================================
 # Module 12 — Advanced Patterns: worked example
 #
-# Demonstrates:
-#  1. dynamic blocks (sections inside a config file)
-#  2. lifecycle: create_before_destroy, precondition, postcondition
-#  3. moved block (resource rename without destroy)
-#  4. Complex object variable types
-#  5. depends_on with explicit reasoning
-#  6. DAG parallelism (multiple independent resources)
+# Demonstrates (all offline: local, random, archive, null, terraform_data):
+#  - dynamic blocks: for_each over a list of objects, a custom iterator,
+#    and a conditional single block (archive_file.bundle)
+#  - lifecycle: create_before_destroy, replace_triggered_by,
+#    dynamic prevent_destroy (1.12), enabled (1.11), precondition
+#  - check block with an assertion (checks.tf)
+#  - provider for_each (1.9) (providers.tf)
+#  - a legacy resource pair that Exercise 2 refactors with `moved`
 # ============================================================
 
 resource "random_id" "project" {
@@ -18,22 +19,13 @@ resource "random_id" "project" {
   }
 }
 
-# ── 1. Output directory ───────────────────────────────────────────────────
-resource "local_file" "env_marker" {
-  filename        = "${var.output_dir}/${var.environment}/.keep"
-  content         = "# managed by OpenTofu\n"
-  file_permission = "0644"
-}
-
-# ── 2. Dynamic sections demo ──────────────────────────────────────────────
-# The locals block builds the list of sections that the dynamic block will
-# expand.  Change var.section_count and run `tofu plan` to see the diff.
-
 locals {
+  env_dir = "${var.output_dir}/${var.environment}"
+
   sections = [
     for i in range(var.section_count) : {
       name    = "section-${i + 1}"
-      enabled = i % 2 == 0  # even-indexed sections are enabled
+      enabled = i % 2 == 0 # even-indexed sections are enabled
       weight  = (i + 1) * 10
     }
   ]
@@ -46,42 +38,92 @@ locals {
   }
 }
 
-# The 'content' of this file is built via a templatefile that loops over
-# sections — demonstrating how dynamic data shapes resource content.
+# ── Dynamic blocks ────────────────────────────────────────────────────────
+# archive_file accepts any number of nested `source` blocks. Instead of
+# writing one block per file by hand, two dynamic blocks generate them.
+resource "archive_file" "bundle" {
+  type        = "zip"
+  output_path = "${local.env_dir}/bundle.zip"
+
+  # One `source` block per section. `iterator = section` renames the
+  # temporary variable (default would be `source`). No quotes around it.
+  dynamic "source" {
+    for_each = local.sections
+    iterator = section
+
+    content {
+      filename = "${section.value.name}.json"
+      content = jsonencode({
+        index   = section.key # list index: 0, 1, 2, ...
+        enabled = section.value.enabled
+        weight  = section.value.weight
+      })
+    }
+  }
+
+  # Conditional single block: a one-element list when true, empty when false.
+  dynamic "source" {
+    for_each = var.include_readme ? [1] : []
+
+    content {
+      filename = "README.txt"
+      content  = "Bundle for ${var.project_name} (${var.environment})\n"
+    }
+  }
+}
+
+# ── Lifecycle ─────────────────────────────────────────────────────────────
+# replace_triggered_by only accepts resource references, so a plain value
+# (var.config_revision) is wrapped in terraform_data first.
+resource "terraform_data" "config_revision" {
+  input = var.config_revision
+}
+
 resource "local_file" "dynamic_config" {
-  filename        = "${var.output_dir}/${var.environment}/dynamic-config.json"
+  filename        = "${local.env_dir}/dynamic-config.json"
   file_permission = "0644"
 
   content = jsonencode({
-    project    = var.project_name
-    project_id = random_id.project.hex
-    sections   = local.sections
-    services   = local.active_services
+    project     = var.project_name
+    project_id  = random_id.project.hex
+    environment = var.environment
+    sections    = local.sections
+    services    = local.active_services
   })
 
-  # ── lifecycle: create new file before destroying old one ─────────────
   lifecycle {
+    # Create the new file before deleting the old one on replacement.
     create_before_destroy = true
 
-    # precondition: prod deployments require an approver
+    # Replace this file whenever terraform_data.config_revision changes.
+    replace_triggered_by = [terraform_data.config_revision]
+
+    # OpenTofu 1.12+: prevent_destroy may refer to variables and locals.
+    prevent_destroy = var.protect_config
+
+    # Plan-time guard: prod deployments require an approver.
     precondition {
       condition     = var.environment != "prod" || var.approved_by != ""
       error_message = "Production deployments require 'approved_by' to be set. Pass -var=\"approved_by=<name>\"."
     }
-
-    # postcondition: file must actually exist after apply
-    postcondition {
-      condition     = fileexists(self.filename)
-      error_message = "File ${self.filename} was not created — check output_dir permissions."
-    }
   }
-
-  depends_on = [local_file.env_marker]
 }
 
-# ── 3. Service manifest (complex object type) ─────────────────────────────
+# OpenTofu 1.11+: zero-or-one instance without count. When var.debug is
+# false the resource is not created and local_file.debug_dump is null.
+resource "local_file" "debug_dump" {
+  filename        = "${local.env_dir}/debug.json"
+  file_permission = "0644"
+  content         = jsonencode(var.services)
+
+  lifecycle {
+    enabled = var.debug
+  }
+}
+
+# ── Service manifest (complex object type) ────────────────────────────────
 resource "local_file" "service_manifest" {
-  filename        = "${var.output_dir}/${var.environment}/services.json"
+  filename        = "${local.env_dir}/services.json"
   file_permission = "0644"
 
   content = jsonencode({
@@ -99,44 +141,26 @@ resource "local_file" "service_manifest" {
       if !svc.enabled
     ]
   })
-
-  lifecycle {
-    create_before_destroy = true
-  }
-
-  depends_on = [local_file.env_marker]
 }
 
-# ── 4. moved block demo ───────────────────────────────────────────────────
-# Step 1: Apply with this block commented out — creates local_file.legacy_report
-# Step 2: Uncomment the moved block below, then run `tofu plan`
-#         OpenTofu will show the rename without any destroy/create
-# Step 3: Apply — state is updated, no file is touched on disk
+# ── Refactoring targets for Exercise 2 ────────────────────────────────────
+# Exercise 2 renames local_file.legacy_report to local_file.app_report and
+# migrates null_resource.post_deploy to terraform_data.post_deploy, both
+# with `moved` blocks so nothing is destroyed. The final state is in
+# ../solutions/ex2/.
 
 resource "local_file" "legacy_report" {
-  # NOTE: In a real refactor you would rename this to local_file.app_report
-  # and add the moved block below. Left as-is so Exercise 2 has something to do.
-  filename        = "${var.output_dir}/${var.environment}/report.json"
+  filename        = "${local.env_dir}/report.json"
   file_permission = "0644"
   content = jsonencode({
-    project_id   = random_id.project.hex
-    environment  = var.environment
+    project_id    = random_id.project.hex
+    environment   = var.environment
     section_count = var.section_count
   })
-
-  depends_on = [local_file.env_marker]
 }
 
-# Uncomment to perform the rename:
-# moved {
-#   from = local_file.legacy_report
-#   to   = local_file.app_report
-# }
-
-# ── 5. Null resource with explicit depends_on ─────────────────────────────
-# depends_on is needed here because null_resource has no attribute references
-# that would create implicit edges to the file resources.
-
+# Kept as null_resource on purpose: Exercise 2 moves it to terraform_data.
+# depends_on is needed because nothing in this block references the files.
 resource "null_resource" "post_deploy" {
   triggers = {
     config_id   = random_id.project.hex
@@ -144,12 +168,9 @@ resource "null_resource" "post_deploy" {
   }
 
   provisioner "local-exec" {
-    command = <<-SHELL
-      echo "[post-deploy] config=${var.project_name} env=${var.environment} id=${random_id.project.hex}"
-    SHELL
+    command = "echo '[post-deploy] project=${var.project_name} env=${var.environment} id=${random_id.project.hex}'"
   }
 
-  # Explicit: run only after all files are written
   depends_on = [
     local_file.dynamic_config,
     local_file.service_manifest,

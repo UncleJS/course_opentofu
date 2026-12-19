@@ -1,8 +1,8 @@
 # ── BUG: attribute name typo ──────────────────────────────────────────────
-# The output references `.contnet` instead of `.content`
+# local_file.copy references `.contnet` instead of `.content`
 # Error: Unsupported attribute
 #
-# FIX: change `contnet` → `content` on line 17
+# FIX: change `contnet` → `content` on line 18
 
 resource "local_file" "source" {
   filename        = "/tmp/tofu-broken-01/source.txt"

@@ -4,13 +4,16 @@
 # What this configuration demonstrates
 # ─────────────────────────────────────
 #  1. How OpenTofu tracks resources in state (random_id, local_file)
-#  2. Resource targeting  → tofu apply -target=local_file.config[0]
-#  3. State inspection    → tofu state list / show / pull
+#  2. Resource targeting  → tofu plan -target='local_file.config["config-01"]'
+#                           tofu plan -exclude=terraform_data.checkpoint
+#  3. State inspection    → tofu state list / show / pull, tofu show
 #  4. State manipulation  → tofu state mv / tofu state rm
-#  5. Drift simulation    → change a trigger value, re-run tofu plan
-#  6. Taint/replace       → tofu apply -replace=null_resource.drifted
+#  5. Real drift          → edit or delete a generated file, then
+#                           tofu plan -refresh-only
+#  6. Forced replacement  → tofu apply -replace=terraform_data.checkpoint
 #
-# All resources write to /tmp so nothing persists after a reboot.
+# The refactoring/ sub-directory holds the moved / removed / import lab.
+# All files are written below ./output (relative to where you run tofu).
 # ============================================================
 
 locals {
@@ -23,20 +26,17 @@ locals {
     }
   }
 
-  # A stable "build ID" that is baked into every config file.
-  # Changing this forces a replacement of all config files — good
-  # for demonstrating plan output that shows -/+ (destroy+create).
+  # Fixed metadata baked into every config file. A literal date (not
+  # timestamp()) keeps plans deterministic.
   build_metadata = {
     project     = var.project_name
     environment = var.environment
-    generated   = "2026-01-01T00:00:00Z" # fixed so plans are deterministic
+    generated   = "2026-01-01T00:00:00Z"
   }
 }
 
-# ── 1. Stable random IDs ─────────────────────────────────────────────────────
-# random_id is created once and then STAYS in state even if other resources
-# are removed.  Run `tofu state show random_id.project` to inspect it.
-
+# ── 1. Stable random ID ──────────────────────────────────────────────────────
+# Created once, then kept in state. Run `tofu state show random_id.project`.
 resource "random_id" "project" {
   byte_length = 8
 
@@ -47,17 +47,9 @@ resource "random_id" "project" {
   }
 }
 
-# ── 2. Output directory ───────────────────────────────────────────────────────
-resource "local_file" "output_dir_marker" {
-  filename        = "${var.output_dir}/${var.environment}/.keep"
-  content         = "# managed by OpenTofu — do not delete\n"
-  file_permission = "0644"
-}
-
-# ── 3. Numbered config files (for_each) ───────────────────────────────────────
-# Run: tofu state list   → see each address
-# Run: tofu state show 'local_file.config["config-01"]'
-
+# ── 2. Numbered config files (for_each) ──────────────────────────────────────
+# Instances are keyed by string: local_file.config["config-01"], ...
+# local_file creates the parent directories itself.
 resource "local_file" "config" {
   for_each = local.configs
 
@@ -69,16 +61,11 @@ resource "local_file" "config" {
     index       = each.value.index
     project_id  = random_id.project.hex
   }))
-
-  # Explicit dependency: the directory marker must exist first
-  depends_on = [local_file.output_dir_marker]
 }
 
-# ── 4. Summary manifest ───────────────────────────────────────────────────────
-# This file is re-generated on every apply; it records all config names.
-# It is a good target for `tofu state rm` experiments — remove it from state
-# then re-apply to see OpenTofu re-create it.
-
+# ── 3. Summary manifest ──────────────────────────────────────────────────────
+# A good target for `tofu state rm` experiments: remove it from state, then
+# plan again and watch OpenTofu want to create it (the file is still on disk).
 resource "local_file" "manifest" {
   filename        = "${var.output_dir}/${var.environment}/manifest.json"
   file_permission = "0644"
@@ -88,54 +75,18 @@ resource "local_file" "manifest" {
     configs    = keys(local.configs)
     count      = var.resource_count
   })
-
-  depends_on = [local_file.output_dir_marker]
 }
 
-# ── 5. Drift simulation (optional) ───────────────────────────────────────────
-# Enable with: tofu apply -var="drift_simulation=true"
-#
-# After the first apply, manually edit the state or change the trigger value
-# to a different timestamp, then run `tofu plan` to observe drift detection.
-#
-# Real-world drift occurs when someone modifies infrastructure outside of
-# OpenTofu (e.g. via the cloud console or a script).
-
-resource "null_resource" "drifted" {
-  count = var.drift_simulation ? 1 : 0
-
-  triggers = {
-    # Change this value between applies to simulate configuration drift.
-    # Step 1: apply with drift_simulation=true  → state records "v1"
-    # Step 2: change "v1" → "v2", run tofu plan → plan shows replacement
-    version    = "v1"
-    project_id = random_id.project.hex
+# ── 4. Checkpoint ────────────────────────────────────────────────────────────
+# terraform_data appends a line to apply.log whenever it is (re)created.
+# Use it to practise forced replacement:
+#   tofu apply -replace=terraform_data.checkpoint
+resource "terraform_data" "checkpoint" {
+  triggers_replace = {
+    manifest = local_file.manifest.content
   }
 
   provisioner "local-exec" {
-    command = "echo '[drift-demo] null_resource.drifted triggered: version=${self.triggers.version}'"
+    command = "echo '[checkpoint] manifest written for ${var.project_name}' >> ${var.output_dir}/${var.environment}/apply.log"
   }
-}
-
-# ── 6. Checkpoint file ────────────────────────────────────────────────────────
-# Written by a null_resource provisioner so we can demo `tofu state mv`
-# (rename the resource in state without destroying/recreating it).
-#
-# Exercise: run `tofu state mv null_resource.checkpoint null_resource.renamed`
-# then `tofu plan` — OpenTofu should show no changes.
-
-resource "null_resource" "checkpoint" {
-  triggers = {
-    manifest_id = random_id.project.hex
-    configs     = join(",", keys(local.configs))
-  }
-
-  provisioner "local-exec" {
-    command = <<-SHELL
-      echo '[checkpoint] apply complete' \
-        >> ${var.output_dir}/${var.environment}/apply.log
-    SHELL
-  }
-
-  depends_on = [local_file.manifest]
 }

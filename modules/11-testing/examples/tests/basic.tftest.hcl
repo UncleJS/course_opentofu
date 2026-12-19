@@ -54,8 +54,8 @@ run "project_id_is_valid_hex" {
   }
 
   assert {
-    condition     = can(regex("^[a-f0-9]+$", output.project_id))
-    error_message = "project_id must be a lowercase hex string, got: ${output.project_id}"
+    condition     = can(regex("^[a-f0-9]{16}$", output.project_id))
+    error_message = "project_id must be 16 lowercase hex characters (byte_length = 8), got: ${output.project_id}"
   }
 }
 
@@ -78,7 +78,7 @@ run "rejects_invalid_environment" {
   command = plan
 
   variables {
-    environment = "production"  # not in the allowed list
+    environment = "production" # not in the allowed list
   }
 
   expect_failures = [var.environment]
@@ -89,7 +89,7 @@ run "rejects_short_project_name" {
   command = plan
 
   variables {
-    project_name = "ab"  # fewer than 3 characters
+    project_name = "ab" # fewer than 3 characters
   }
 
   expect_failures = [var.project_name]
@@ -100,8 +100,22 @@ run "rejects_file_count_zero" {
   command = plan
 
   variables {
-    file_count = 0  # minimum is 1
+    file_count = 0 # minimum is 1
   }
 
   expect_failures = [var.file_count]
+}
+
+# ── Test 8: negative — a failing check block is expected ──────────────────
+# Outside tests, a failing check block only prints a warning. Listing it in
+# expect_failures turns "this check must fail here" into a test assertion.
+run "prod_with_one_service_fails_check" {
+  command = plan
+
+  variables {
+    environment = "prod"
+    file_count  = 1
+  }
+
+  expect_failures = [check.prod_redundancy]
 }

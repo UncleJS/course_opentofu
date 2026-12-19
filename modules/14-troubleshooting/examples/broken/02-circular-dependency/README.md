@@ -1,22 +1,39 @@
-## Bug 02 — Circular Dependency
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- expected-stage: validate -->
+<!-- expected-error: Error: Cycle: -->
 
-**Error you will see:**
+# Bug 02 — Circular Dependency
+
+[![Module](https://img.shields.io/badge/module-14%20of%2018-blue?style=flat-square)](../../../14-troubleshooting.md)
+[![Fails at](https://img.shields.io/badge/fails%20at-tofu%20validate-red?style=flat-square)](../../../14-troubleshooting.md#broken-config-catalogue)
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](../../../../../LICENSE)
+
+← [Back to Module 14 — Troubleshooting](../../../14-troubleshooting.md#broken-config-catalogue)
+
+**Reproduce:**
+
+```bash
+cd modules/14-troubleshooting/examples/broken/02-circular-dependency
+tofu init -input=false && tofu validate && tofu plan -input=false
 ```
-│ Error: Cycle: null_resource.a, null_resource.b
-│
-│ OpenTofu detected a cycle in the dependency graph. The resources
-│ listed above form a dependency cycle that prevents a valid execution plan.
+
+**Fails at:** `tofu validate` (OpenTofu 1.13.12 output; the order of the two names can vary between runs):
+
+```text
+╷
+│ Error: Cycle: terraform_data.b, terraform_data.a
+│ 
+│ 
+╵
 ```
 
-**What's wrong:** `null_resource.a` declares `depends_on = [null_resource.b]` **and** `null_resource.b` declares `depends_on = [null_resource.a]`. This creates a cycle — neither resource can be created first.
+**What's wrong:** `terraform_data.a` declares `depends_on = [terraform_data.b]` **and** `terraform_data.b` declares `depends_on = [terraform_data.a]`. Each must finish before the other starts, so the dependency graph has a cycle and no valid order exists.
 
-**Fix:** Remove the `depends_on = [null_resource.b]` from `null_resource.a`. Both resources only need `local_file.shared` to exist first (which is already an implicit dependency via `triggers`).
+**Fix:** delete `depends_on = [terraform_data.b]` from `terraform_data.a` (line 21). Both resources already depend on `local_file.shared` through `triggers_replace`, an implicit reference.
 
-**Lesson:** Use `depends_on` only for truly necessary ordering constraints. Over-using it (especially between sibling resources) is the primary cause of cycles. Prefer implicit references — if resource A uses an attribute from resource B, OpenTofu already knows B must come first.
+**Lesson:** add `depends_on` only for ordering that OpenTofu cannot see from references. A cycle error lists every node in the loop. With longer cycles, run `tofu graph` (needs a valid configuration) on a copy with the suspect edge removed, or remove `depends_on` entries one at a time until `validate` passes.
 
 
 ---
 
-<sub>© 2026 UncleJS & Course OpenTofu contributors — licensed under [CC BY-NC-SA 4.0](../../../../../LICENSE).<br>
-You may share and adapt this material for non-commercial purposes with attribution.<br>
-SPDX-License-Identifier: CC-BY-NC-SA-4.0</sub>
+© 2026 UncleJS — Licensed under [AGPL-3.0-or-later](https://www.gnu.org/licenses/agpl-3.0.txt)

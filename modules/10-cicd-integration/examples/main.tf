@@ -37,8 +37,11 @@ resource "local_file" "deployment" {
   depends_on = [local_file.env_marker]
 }
 
-resource "null_resource" "pipeline_checkpoint" {
-  triggers = {
+# terraform_data is built into OpenTofu (no provider needed). It replaces the
+# old null_resource pattern: when anything in triggers_replace changes, the
+# resource is replaced and its provisioner runs again.
+resource "terraform_data" "pipeline_checkpoint" {
+  triggers_replace = {
     build_id    = random_id.build.hex
     app_version = var.app_version
   }

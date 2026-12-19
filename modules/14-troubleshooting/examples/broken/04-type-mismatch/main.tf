@@ -1,5 +1,5 @@
 # ── BUG: variable type is number but default is a string ──────────────────
-# Error: Invalid value for input variable
+# Error: Invalid default value for variable  (reported by `tofu init`)
 #
 # FIX: change default = "three" to default = 3
 
@@ -7,7 +7,7 @@ variable "replica_count" {
   description = "Number of replicas to create."
   type        = number
   # BUG IS HERE ↓ — string value for a number type
-  default     = "three"
+  default = "three"
 }
 
 resource "local_file" "config" {

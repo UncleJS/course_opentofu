@@ -16,9 +16,14 @@ output "disabled_services" {
   ]
 }
 
-output "section_count" {
-  description = "Number of dynamic sections generated."
-  value       = length(local.sections)
+output "bundle_path" {
+  description = "Path to the zip bundle built with dynamic blocks."
+  value       = archive_file.bundle.output_path
+}
+
+output "bundle_size" {
+  description = "Size of the zip bundle in bytes."
+  value       = archive_file.bundle.output_size
 }
 
 output "dynamic_config_path" {
@@ -26,7 +31,13 @@ output "dynamic_config_path" {
   value       = local_file.dynamic_config.filename
 }
 
-output "service_manifest_path" {
-  description = "Path to the generated service manifest file."
-  value       = local_file.service_manifest.filename
+output "debug_dump_path" {
+  description = "Path to the debug dump, or null when var.debug is false."
+  # A disabled resource evaluates to null; try() avoids an attribute-of-null error.
+  value = try(local_file.debug_dump.filename, null)
+}
+
+output "peer_names" {
+  description = "One pet name per provider instance."
+  value       = { for k, pet in random_pet.peer : k => pet.id }
 }

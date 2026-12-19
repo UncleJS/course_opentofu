@@ -1,0 +1,4 @@
+# Copy to ~/.tofurc (Linux/macOS) or %APPDATA%\tofu.rc (Windows),
+# or point TF_CLI_CONFIG_FILE at it. The directory must exist first:
+#   mkdir -p "$HOME/.cache/opentofu/plugin-cache"
+plugin_cache_dir = "$HOME/.cache/opentofu/plugin-cache"

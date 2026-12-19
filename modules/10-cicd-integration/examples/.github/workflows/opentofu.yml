@@ -1,0 +1,326 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Module 10 — reference GitHub Actions pipeline for OpenTofu.
+#
+# GitHub only runs workflows from the REPOSITORY ROOT's .github/workflows/,
+# so this file does nothing where it sits. Copy it to your own repo's
+# .github/workflows/opentofu.yml and adjust TF_DIR + defaults.run.working-directory.
+#
+#   pull_request        -> validate + plan, plan posted as ONE PR comment (updated in place)
+#   push to main        -> validate + plan + apply of that saved plan (gated by the
+#                          "production" environment: add required reviewers there)
+#   schedule / dispatch -> drift detection only
+#
+# State: a CI runner is thrown away after every job, so the configuration MUST
+# use a remote backend with locking (S3 with use_lockfile = true, http, gcs,
+# azurerm, ...). The course example keeps a local backend only so it can run
+# offline; see the comment in examples/versions.tf for the swap.
+name: OpenTofu
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 2 * * *" # nightly drift check, 02:17 UTC (avoid the busy top of the hour)
+  workflow_dispatch:
+    inputs:
+      drift_mode:
+        description: "Drift check type"
+        type: choice
+        options: [refresh-only, full]
+        default: refresh-only
+
+# Least privilege by default; jobs widen this only where needed.
+permissions:
+  contents: read
+
+# One run at a time per PR, and one at a time for main (apply + drift share the
+# group because they share the state). PR runs may be cancelled by a newer push;
+# runs on main never are, so an apply is never killed half-way.
+concurrency:
+  group: opentofu-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  TOFU_VERSION: "1.13.12"
+  TF_DIR: modules/10-cicd-integration/examples
+  TF_INPUT: "false"         # never wait for interactive input (same as -input=false)
+  TF_IN_AUTOMATION: "true"  # only rewords output for automation; it does NOT answer prompts
+  TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.tofu-plugin-cache
+
+defaults:
+  run:
+    shell: bash
+    # Must match env.TF_DIR (the defaults block cannot read the env context).
+    working-directory: modules/10-cicd-integration/examples
+
+jobs:
+  validate:
+    name: Validate
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: opentofu/setup-opentofu@v2
+        with:
+          tofu_version: ${{ env.TOFU_VERSION }}
+          tofu_wrapper: false # we handle exit codes ourselves
+
+      - name: Restore provider plugin cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.TF_PLUGIN_CACHE_DIR }}
+          key: tofu-plugins-${{ runner.os }}-${{ hashFiles(format('{0}/.terraform.lock.hcl', env.TF_DIR)) }}
+          restore-keys: tofu-plugins-${{ runner.os }}-
+
+      - name: Create plugin cache directory
+        run: mkdir -p "$TF_PLUGIN_CACHE_DIR"
+
+      - name: tofu fmt
+        run: tofu fmt -check -recursive -diff
+
+      - name: tofu init (no backend)
+        run: tofu init -backend=false -input=false -no-color
+
+      - name: tofu validate
+        run: tofu validate -no-color
+
+  plan:
+    name: Plan
+    needs: [validate]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write # create/update the plan comment
+      # id-token: write    # uncomment for OIDC cloud login (see below)
+    outputs:
+      exitcode: ${{ steps.plan.outputs.exitcode }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: opentofu/setup-opentofu@v2
+        with:
+          tofu_version: ${{ env.TOFU_VERSION }}
+          tofu_wrapper: false
+
+      - name: Restore provider plugin cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.TF_PLUGIN_CACHE_DIR }}
+          key: tofu-plugins-${{ runner.os }}-${{ hashFiles(format('{0}/.terraform.lock.hcl', env.TF_DIR)) }}
+          restore-keys: tofu-plugins-${{ runner.os }}-
+
+      - name: Create plugin cache directory
+        run: mkdir -p "$TF_PLUGIN_CACHE_DIR"
+
+      # --- OIDC: short-lived cloud credentials, no stored access keys ----------
+      # Needs `id-token: write` in this job's permissions and a trust policy on
+      # the cloud side that accepts this repo/branch. Pick ONE:
+      #
+      # - name: Configure AWS credentials
+      #   uses: aws-actions/configure-aws-credentials@v6
+      #   with:
+      #     role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}   # read-only role for plan
+      #     aws-region: eu-west-1
+      #
+      # - name: Azure login
+      #   uses: azure/login@v3
+      #   with:
+      #     client-id: ${{ vars.AZURE_CLIENT_ID }}
+      #     tenant-id: ${{ vars.AZURE_TENANT_ID }}
+      #     subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      #   (the azurerm provider/backend also need ARM_USE_OIDC=true and the ARM_* ids)
+      # -------------------------------------------------------------------------
+
+      - name: tofu init
+        # With a partial remote backend you would add e.g.
+        #   -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+        run: tofu init -input=false -no-color
+
+      - name: tofu plan
+        id: plan
+        run: |
+          # -detailed-exitcode: 0 = no changes, 1 = error, 2 = changes present.
+          # The default shell runs with -e, so capture the code instead of dying on 2.
+          set +e
+          tofu plan -input=false -no-color -lock-timeout=120s \
+            -detailed-exitcode -out=tfplan
+          rc=$?
+          set -e
+          echo "exitcode=${rc}" >> "$GITHUB_OUTPUT"
+          if [ "$rc" -eq 1 ]; then
+            echo "::error::tofu plan failed"
+            exit 1
+          fi
+          # Human-readable copy of the saved plan, for the PR comment + summary.
+          tofu show -no-color tfplan > plan.txt
+          {
+            echo "### OpenTofu plan (exit code ${rc})"
+            echo '```text'
+            tail -c 60000 plan.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Comment plan on the PR (create or update)
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v9
+        env:
+          PLAN_EXITCODE: ${{ steps.plan.outputs.exitcode }}
+        with:
+          script: |
+            const fs = require('fs');
+            const dir = process.env.TF_DIR;
+            const marker = `<!-- opentofu-plan:${dir} -->`;
+            let plan = fs.readFileSync(`${dir}/plan.txt`, 'utf8');
+            const max = 60000; // comment bodies are limited to 65536 characters
+            if (plan.length > max) {
+              plan = plan.slice(0, max) + '\n... truncated, see the workflow run summary ...';
+            }
+            const status = process.env.PLAN_EXITCODE === '2' ? 'changes present' : 'no changes';
+            const body = [
+              marker,
+              `### OpenTofu plan for \`${dir}\`: ${status}`,
+              `Commit ${context.payload.pull_request.head.sha}, run [#${context.runNumber}](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId})`,
+              '',
+              '<details><summary>Show plan</summary>',
+              '',
+              '```text',
+              plan,
+              '```',
+              '</details>',
+            ].join('\n');
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner, repo, issue_number, per_page: 100,
+            });
+            const existing = comments.find(
+              (c) => c.user?.type === 'Bot' && c.body?.includes(marker),
+            );
+            if (existing) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+            }
+
+      # The saved plan contains a config snapshot, prior state and ALL values
+      # (sensitive ones too) in clear text unless plan encryption is configured.
+      # Keep retention short and treat the artefact as a secret.
+      - name: Upload saved plan
+        if: steps.plan.outputs.exitcode == '2'
+        uses: actions/upload-artifact@v7
+        with:
+          name: tfplan
+          path: |
+            ${{ env.TF_DIR }}/tfplan
+            ${{ env.TF_DIR }}/plan.txt
+          retention-days: 5
+          if-no-files-found: error
+
+  apply:
+    name: Apply
+    needs: [plan]
+    # Only after a merge to main, and only when the plan found changes.
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      needs.plan.outputs.exitcode == '2'
+    runs-on: ubuntu-latest
+    environment: production # add required reviewers to this environment in the repo settings
+    permissions:
+      contents: read
+      # id-token: write  # for OIDC, with a separate, write-capable role
+    steps:
+      # Same commit as the plan job (github.sha): a saved plan is only valid
+      # with the configuration, provider versions and state it was made from.
+      - uses: actions/checkout@v7
+
+      - uses: opentofu/setup-opentofu@v2
+        with:
+          tofu_version: ${{ env.TOFU_VERSION }}
+          tofu_wrapper: false
+
+      - name: Restore provider plugin cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.TF_PLUGIN_CACHE_DIR }}
+          key: tofu-plugins-${{ runner.os }}-${{ hashFiles(format('{0}/.terraform.lock.hcl', env.TF_DIR)) }}
+          restore-keys: tofu-plugins-${{ runner.os }}-
+
+      - name: Create plugin cache directory
+        run: mkdir -p "$TF_PLUGIN_CACHE_DIR"
+
+      - name: tofu init
+        run: tofu init -input=false -no-color
+
+      - name: Download saved plan
+        uses: actions/download-artifact@v8
+        with:
+          name: tfplan
+          path: ${{ env.TF_DIR }}
+
+      - name: tofu apply (saved plan)
+        # Applying a saved plan never prompts. If anything changed the state
+        # since the plan was made, OpenTofu refuses with "Saved plan is stale";
+        # re-run the workflow to get a fresh plan.
+        run: tofu apply -input=false -no-color -lock-timeout=120s tfplan
+
+  drift:
+    name: Drift detection
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      DRIFT_MODE: ${{ inputs.drift_mode || 'refresh-only' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: opentofu/setup-opentofu@v2
+        with:
+          tofu_version: ${{ env.TOFU_VERSION }}
+          tofu_wrapper: false
+
+      - name: Restore provider plugin cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.TF_PLUGIN_CACHE_DIR }}
+          key: tofu-plugins-${{ runner.os }}-${{ hashFiles(format('{0}/.terraform.lock.hcl', env.TF_DIR)) }}
+          restore-keys: tofu-plugins-${{ runner.os }}-
+
+      - name: Create plugin cache directory
+        run: mkdir -p "$TF_PLUGIN_CACHE_DIR"
+
+      - name: tofu init
+        run: tofu init -input=false -no-color
+
+      - name: Detect drift
+        run: |
+          # refresh-only: reports only objects changed OUTSIDE OpenTofu.
+          # full: also exits 2 when merged config was never applied.
+          args=(-input=false -no-color -concise -lock-timeout=120s -detailed-exitcode)
+          if [ "$DRIFT_MODE" = "refresh-only" ]; then
+            args+=(-refresh-only)
+          fi
+          set +e
+          tofu plan "${args[@]}" > drift.txt 2>&1
+          rc=$?
+          set -e
+          cat drift.txt
+          case "$rc" in
+            0) echo "No drift (${DRIFT_MODE})." ;;
+            2)
+              {
+                echo "### Drift detected (${DRIFT_MODE} plan)"
+                echo '```text'
+                tail -c 60000 drift.txt
+                echo '```'
+              } >> "$GITHUB_STEP_SUMMARY"
+              echo "::warning::Infrastructure drift detected (${DRIFT_MODE} plan)"
+              exit 1 # a red run is what triggers notifications
+              ;;
+            *) echo "::error::tofu plan failed"; exit 1 ;;
+          esac

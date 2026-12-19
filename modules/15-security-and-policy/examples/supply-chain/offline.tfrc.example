@@ -1,0 +1,11 @@
+# CLI configuration for an air-gapped machine. Use it with
+#   TF_CLI_CONFIG_FILE=/path/to/offline.tfrc tofu init
+# MIRROR_DIR is replaced by airgap-demo.sh.
+provider_installation {
+  filesystem_mirror {
+    path    = "MIRROR_DIR"
+    include = ["registry.opentofu.org/*/*"]
+  }
+  # No direct {} block: anything not in the mirror fails instead of being
+  # downloaded from the internet.
+}
